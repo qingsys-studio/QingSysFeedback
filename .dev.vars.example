@@ -1,0 +1,26 @@
+# Copy to .dev.vars for local wrangler pages dev (never commit secrets)
+
+# D1 / hashing
+IP_HASH_SALT=change-me-local-dev-salt
+
+# Turnstile (server)
+TURNSTILE_SECRET_KEY=
+TURNSTILE_HOSTNAMES=localhost,127.0.0.1
+TURNSTILE_DEV_BYPASS=true
+
+# Cloudflare Access (admin APIs)
+CF_ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
+CF_ACCESS_AUD=your-access-application-aud-tag
+ADMIN_DEV_BYPASS=true
+
+# CORS (comma-separated origins, optional)
+# ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+
+# Rate limits
+DAILY_GLOBAL_LIMIT=500
+
+# Notifications (optional — leave unset to skip)
+# NOTIFY_WEBHOOK_URL=
+# NOTIFY_WEBHOOK_FORMAT=feishu
+# TELEGRAM_BOT_TOKEN=
+# TELEGRAM_CHAT_ID=
