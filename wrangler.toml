@@ -5,4 +5,4 @@ pages_build_output_dir = "dist"
 [[d1_databases]]
 binding = "FEEDBACK_DB"
 database_name = "qingsys-feedback"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "c7788f30-0787-4197-80e8-fe7d957a33d4"
