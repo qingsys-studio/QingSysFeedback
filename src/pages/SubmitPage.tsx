@@ -1,5 +1,4 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { useSpatialEngineControls } from '../components/SpatialEngineContext';
 import { SubmitSpatialShowcase } from '../components/SubmitSpatialShowcase';
 import { TurnstileWidget } from '../components/TurnstileWidget';
@@ -434,9 +433,6 @@ export function SubmitPage({ locale, onLocaleChange }: Props) {
               <button type="button" className="btn-glass" onClick={resetForm}>
                 {msg('submitAnother')}
               </button>
-              <Link to="/admin" className="btn-spectral" style={{ width: 'auto', height: 38, padding: '0 18px', fontSize: 13 }}>
-                {msg('gotoAdmin')}
-              </Link>
             </div>
           </div>
         )}

@@ -17,6 +17,11 @@ function isAbortError(err: unknown, signal: AbortSignal): boolean {
     : err instanceof Error && err.name === 'AbortError';
 }
 
+/** Full navigation retriggers Cloudflare Access when API fetch fails (CORS redirect) or returns 401. */
+function reloadAdminForAccessLogin(): void {
+  window.location.assign('/admin');
+}
+
 export function AdminPage({ locale }: Props) {
   const msg = (key: MessageKey, vars?: Record<string, string | number>) => t(locale, key, vars);
 
@@ -74,7 +79,11 @@ export function AdminPage({ locale }: Props) {
         if (requestId !== requestSeqRef.current) return;
 
         if (!res.ok) {
-          if (res.status === 401 || res.status === 403) {
+          if (res.status === 401) {
+            reloadAdminForAccessLogin();
+            return;
+          }
+          if (res.status === 403) {
             setLoadError(msg('adminLoadErrorAuth'));
           } else if (res.status >= 500) {
             setLoadError(msg('adminLoadErrorServer', { status: res.status }));
@@ -91,7 +100,8 @@ export function AdminPage({ locale }: Props) {
       } catch (err) {
         if (requestId !== requestSeqRef.current) return;
         if (isAbortError(err, controller.signal)) return;
-        setLoadError(msg('adminLoadErrorNetwork', { status: '—' }));
+        reloadAdminForAccessLogin();
+        return;
       } finally {
         if (requestId === requestSeqRef.current) setLoading(false);
       }
