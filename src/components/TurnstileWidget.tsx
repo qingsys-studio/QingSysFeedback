@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { t, type MessageKey } from '../i18n/messages';
 import type { Locale } from '../shared/types';
 
@@ -24,6 +24,8 @@ declare global {
 
 const SCRIPT_ID = 'cf-turnstile-script';
 const SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+const TURNSTILE_ACTION = 'feedback_submit';
+const TURNSTILE_THEME = 'dark' as const;
 
 function isLoopbackHost(): boolean {
   const host = window.location.hostname;
@@ -37,86 +39,101 @@ interface Props {
   onClear: () => void;
 }
 
-export function TurnstileWidget({ locale, siteKey, onToken, onClear }: Props) {
+export const TurnstileWidget = memo(function TurnstileWidget({ locale, siteKey, onToken, onClear }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
+  const onTokenRef = useRef(onToken);
+  const onClearRef = useRef(onClear);
   const [loadError, setLoadError] = useState(false);
   const [nonce, setNonce] = useState(0);
 
   const msg = (key: MessageKey) => t(locale, key);
 
-  const mountWidget = useCallback(() => {
-    if (!window.turnstile || !containerRef.current || !siteKey) {
-      return;
-    }
-    if (widgetIdRef.current) {
-      try {
-        window.turnstile.remove(widgetIdRef.current);
-      } catch {
-        /* ignore */
-      }
-      widgetIdRef.current = null;
-    }
-    containerRef.current.innerHTML = '';
-    widgetIdRef.current = window.turnstile.render(containerRef.current, {
-      sitekey: siteKey,
-      action: 'feedback_submit',
-      theme: 'dark',
-      callback: (token) => {
-        setLoadError(false);
-        onToken(token);
-      },
-      'error-callback': () => {
-        setLoadError(true);
-        onClear();
-      },
-      'expired-callback': () => {
-        onClear();
-      },
-    });
-  }, [onClear, onToken, siteKey]);
+  useEffect(() => {
+    onTokenRef.current = onToken;
+    onClearRef.current = onClear;
+  });
 
   useEffect(() => {
     if (!siteKey) return;
+
     let cancelled = false;
-    const existing = document.getElementById(SCRIPT_ID) as HTMLScriptElement | null;
-    const onReady = () => {
-      if (!cancelled) mountWidget();
-    };
-    if (existing) {
-      if (window.turnstile) onReady();
-      else existing.addEventListener('load', onReady);
-      return () => {
-        cancelled = true;
-        existing.removeEventListener('load', onReady);
-      };
+
+    function mountWidget() {
+      if (cancelled || !window.turnstile || !containerRef.current) return;
+      if (widgetIdRef.current) {
+        try {
+          window.turnstile.remove(widgetIdRef.current);
+        } catch {
+          /* ignore */
+        }
+        widgetIdRef.current = null;
+      }
+      containerRef.current.innerHTML = '';
+      widgetIdRef.current = window.turnstile.render(containerRef.current, {
+        sitekey: siteKey,
+        action: TURNSTILE_ACTION,
+        theme: TURNSTILE_THEME,
+        callback: (token) => {
+          setLoadError(false);
+          onTokenRef.current(token);
+        },
+        'error-callback': () => {
+          setLoadError(true);
+          onClearRef.current();
+        },
+        'expired-callback': () => {
+          onClearRef.current();
+        },
+      });
     }
-    const script = document.createElement('script');
-    script.id = SCRIPT_ID;
-    script.src = SCRIPT_SRC;
-    script.async = true;
-    script.defer = true;
-    script.onload = onReady;
-    script.onerror = () => {
-      if (!cancelled) setLoadError(true);
-    };
-    document.head.appendChild(script);
+
+    function ensureScript(): Promise<void> {
+      return new Promise((resolve, reject) => {
+        if (window.turnstile) {
+          resolve();
+          return;
+        }
+        const existing = document.getElementById(SCRIPT_ID) as HTMLScriptElement | null;
+        if (existing) {
+          if (window.turnstile) resolve();
+          else {
+            existing.addEventListener('load', () => resolve(), { once: true });
+            existing.addEventListener('error', () => reject(), { once: true });
+          }
+          return;
+        }
+        const script = document.createElement('script');
+        script.id = SCRIPT_ID;
+        script.src = SCRIPT_SRC;
+        script.async = true;
+        script.defer = true;
+        script.onload = () => resolve();
+        script.onerror = () => reject();
+        document.head.appendChild(script);
+      });
+    }
+
+    void ensureScript()
+      .then(() => {
+        if (!cancelled) mountWidget();
+      })
+      .catch(() => {
+        if (!cancelled) setLoadError(true);
+      });
+
     return () => {
       cancelled = true;
-    };
-  }, [mountWidget, nonce, siteKey]);
-
-  useEffect(() => {
-    return () => {
       if (widgetIdRef.current && window.turnstile) {
         try {
           window.turnstile.remove(widgetIdRef.current);
         } catch {
           /* ignore */
         }
+        widgetIdRef.current = null;
       }
     };
-  }, []);
+  }, [siteKey, nonce]);
 
   if (!siteKey) {
     if (isLoopbackHost()) return null;
@@ -137,7 +154,7 @@ export function TurnstileWidget({ locale, siteKey, onToken, onClear }: Props) {
             type="button"
             className="mini-btn"
             onClick={() => {
-              onClear();
+              onClearRef.current();
               setLoadError(false);
               setNonce((n) => n + 1);
             }}
@@ -148,4 +165,4 @@ export function TurnstileWidget({ locale, siteKey, onToken, onClear }: Props) {
       )}
     </div>
   );
-}
+});

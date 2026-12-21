@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import { useLocation } from 'react-router-dom';
@@ -19,9 +20,8 @@ import {
 
 export type { SpatialRenderMode, SpatialScene };
 
-interface SpatialEngineContextValue {
+export interface SpatialEngineControls {
   engine: SpatialEngine | null;
-  telemetry: TelemetrySnapshot;
   scene: SpatialScene;
   renderMode: SpatialRenderMode;
   setScene: (scene: SpatialScene) => void;
@@ -31,12 +31,50 @@ interface SpatialEngineContextValue {
   triggerBurst: () => void;
 }
 
-const SpatialEngineContext = createContext<SpatialEngineContextValue | null>(null);
+export interface SpatialEngineContextValue extends SpatialEngineControls {
+  telemetry: TelemetrySnapshot;
+}
 
-export function useSpatialEngine(): SpatialEngineContextValue {
-  const ctx = useContext(SpatialEngineContext);
-  if (!ctx) throw new Error('useSpatialEngine must be used within SpatialEngineProvider');
+const DEFAULT_TELEMETRY: TelemetrySnapshot = {
+  fps: '60',
+  verts: '0',
+  yaw: '0°',
+  pitch: '0°',
+  scene: 'CORE',
+};
+
+const ControlsContext = createContext<SpatialEngineControls | null>(null);
+
+let telemetrySnapshot = DEFAULT_TELEMETRY;
+const telemetryListeners = new Set<() => void>();
+
+function publishTelemetry(patch: TelemetrySnapshot) {
+  telemetrySnapshot = patch;
+  telemetryListeners.forEach((l) => l());
+}
+
+function subscribeTelemetry(onStoreChange: () => void) {
+  telemetryListeners.add(onStoreChange);
+  return () => telemetryListeners.delete(onStoreChange);
+}
+
+function getTelemetrySnapshot() {
+  return telemetrySnapshot;
+}
+
+export function useSpatialEngineControls(): SpatialEngineControls {
+  const ctx = useContext(ControlsContext);
+  if (!ctx) throw new Error('useSpatialEngineControls must be used within SpatialEngineProvider');
   return ctx;
+}
+
+export function useSpatialTelemetry(): TelemetrySnapshot {
+  return useSyncExternalStore(subscribeTelemetry, getTelemetrySnapshot, getTelemetrySnapshot);
+}
+
+/** @deprecated Prefer useSpatialEngineControls + useSpatialTelemetry to avoid form re-renders. */
+export function useSpatialEngine(): SpatialEngineContextValue {
+  return { ...useSpatialEngineControls(), telemetry: useSpatialTelemetry() };
 }
 
 export function SpatialEngineProvider({ children }: { children: ReactNode }) {
@@ -54,13 +92,6 @@ export function SpatialEngineProvider({ children }: { children: ReactNode }) {
   const engineRef = useRef<SpatialEngine | null>(null);
   const [scene, setSceneState] = useState<SpatialScene>('terrain');
   const [renderMode, setRenderModeState] = useState<SpatialRenderMode>('hybrid');
-  const [telemetry, setTelemetry] = useState<TelemetrySnapshot>({
-    fps: '60',
-    verts: '0',
-    yaw: '0°',
-    pitch: '0°',
-    scene: 'CORE',
-  });
   const [ready, setReady] = useState(false);
 
   const view = location.pathname.startsWith('/admin') ? 'admin' : 'submit';
@@ -95,7 +126,7 @@ export function SpatialEngineProvider({ children }: { children: ReactNode }) {
         pitch: tels.pitch,
         scene: tels.scene,
       },
-      onTelemetry: setTelemetry,
+      onTelemetry: publishTelemetry,
     });
     engine.setScene(scene);
     engine.setRenderMode(renderMode);
@@ -127,10 +158,9 @@ export function SpatialEngineProvider({ children }: { children: ReactNode }) {
   const triggerPulse = useCallback(() => engineRef.current?.triggerPulse(), []);
   const triggerBurst = useCallback(() => engineRef.current?.triggerBurst(), []);
 
-  const value = useMemo(
+  const controlsValue = useMemo<SpatialEngineControls>(
     () => ({
       engine: engineRef.current,
-      telemetry,
       scene,
       renderMode,
       setScene,
@@ -139,48 +169,52 @@ export function SpatialEngineProvider({ children }: { children: ReactNode }) {
       triggerPulse,
       triggerBurst,
     }),
-    [telemetry, scene, renderMode, setScene, setRenderMode, setProduct, triggerPulse, triggerBurst],
+    [scene, renderMode, setScene, setRenderMode, setProduct, triggerPulse, triggerBurst],
   );
 
   return (
-    <SpatialEngineContext.Provider value={value}>
+    <ControlsContext.Provider value={controlsValue}>
       <div className="cosmos-backdrop" aria-hidden="true" />
-      <div className="cosmos-grid" aria-hidden="true" />
-      <canvas
-        ref={canvasRef}
-        id="spatialCanvas"
-        aria-label="Interactive 3D Spatial Intelligence Stage"
-      />
-      <div id="spatialLabels" aria-hidden="true">
-        {[0, 1, 2].map((i) => (
-          <div
-            key={i}
-            className="scene-callout"
-            id={`label-${i}`}
-            ref={(el) => {
-              labelRefs.current[i] = el;
-              if (labelRefs.current.every(Boolean) && canvasRef.current) setReady(true);
-            }}
-          >
-            {i === 0 ? 'SPATIAL CORE' : i === 1 ? 'MEMORY GRAPH' : 'TELEMETRY'}
-          </div>
-        ))}
-      </div>
-      <div className="engine-telemetry-sink" aria-hidden="true">
-        <span
-          ref={(el) => {
-            telemetryRef.current.fps = el;
-            if (canvasRef.current && labelRefs.current.every(Boolean) && Object.values(telemetryRef.current).every(Boolean)) {
-              setReady(true);
-            }
-          }}
+        <div className="cosmos-grid" aria-hidden="true" />
+        <canvas
+          ref={canvasRef}
+          id="spatialCanvas"
+          aria-label="Interactive 3D Spatial Intelligence Stage"
         />
-        <span ref={(el) => { telemetryRef.current.verts = el; }} />
-        <span ref={(el) => { telemetryRef.current.yaw = el; }} />
-        <span ref={(el) => { telemetryRef.current.pitch = el; }} />
-        <span ref={(el) => { telemetryRef.current.scene = el; }} />
-      </div>
+        <div id="spatialLabels" aria-hidden="true">
+          {[0, 1, 2].map((i) => (
+            <div
+              key={i}
+              className="scene-callout"
+              id={`label-${i}`}
+              ref={(el) => {
+                labelRefs.current[i] = el;
+                if (labelRefs.current.every(Boolean) && canvasRef.current) setReady(true);
+              }}
+            >
+              {i === 0 ? 'SPATIAL CORE' : i === 1 ? 'MEMORY GRAPH' : 'TELEMETRY'}
+            </div>
+          ))}
+        </div>
+        <div className="engine-telemetry-sink" aria-hidden="true">
+          <span
+            ref={(el) => {
+              telemetryRef.current.fps = el;
+              if (
+                canvasRef.current &&
+                labelRefs.current.every(Boolean) &&
+                Object.values(telemetryRef.current).every(Boolean)
+              ) {
+                setReady(true);
+              }
+            }}
+          />
+          <span ref={(el) => { telemetryRef.current.verts = el; }} />
+          <span ref={(el) => { telemetryRef.current.yaw = el; }} />
+          <span ref={(el) => { telemetryRef.current.pitch = el; }} />
+          <span ref={(el) => { telemetryRef.current.scene = el; }} />
+        </div>
       {children}
-    </SpatialEngineContext.Provider>
+    </ControlsContext.Provider>
   );
 }
