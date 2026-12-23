@@ -8,7 +8,10 @@ import { SubmitPage } from './pages/SubmitPage';
 import type { Locale } from './shared/types';
 
 export default function App() {
-  const [locale, setLocale] = useState<Locale>(() => detectLocale(null, navigator.language || 'zh'));
+  const [locale, setLocale] = useState<Locale>(() => {
+    const lang = new URLSearchParams(window.location.search).get('lang');
+    return detectLocale(lang, navigator.language || 'zh');
+  });
 
   return (
     <SpatialEngineProvider>

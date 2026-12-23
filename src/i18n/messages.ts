@@ -331,7 +331,8 @@ export function contentRemaining(locale: Locale, remaining: number): string {
 }
 
 export function detectLocale(langParam: string | null, navigatorLang: string): Locale {
-  if (langParam === 'zh' || langParam === 'en') return langParam;
+  const lang = langParam?.trim() ?? '';
+  if (lang === 'zh' || lang === 'en') return lang;
   return navigatorLang.toLowerCase().startsWith('zh') ? 'zh' : 'en';
 }
 

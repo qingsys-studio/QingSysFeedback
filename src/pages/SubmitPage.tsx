@@ -11,8 +11,8 @@ import {
 import { isValidContactEmail } from '../shared/email';
 import { DEFAULT_CATEGORIES, getEnabledProducts, getProductById } from '../shared/products';
 import { getSpatialEngineScene, getSpatialTheme } from '../shared/spatialConfig';
+import { readQueryContext, readQueryLocale, resolveQueryProduct } from '../shared/submitQuery';
 import type { FeedbackCategory, Locale } from '../shared/types';
-import { sanitizeContextField } from '../shared/utils';
 
 function useQuery() {
   return useMemo(() => new URLSearchParams(window.location.search), []);
@@ -32,11 +32,10 @@ export function SubmitPage({ locale, onLocaleChange }: Props) {
   const { setScene, setProduct, triggerPulse, triggerBurst } = useSpatialEngineControls();
 
   const enabledProducts = getEnabledProducts();
-  const queryProduct = query.get('product')?.trim() ?? '';
-  const queryProductValid = queryProduct && getProductById(queryProduct)?.enabled;
-  const queryLang = query.get('lang');
+  const { queryProduct, productId: initialProductId, queryProductValid } = resolveQueryProduct(query.get('product'));
+  const queryLang = readQueryLocale(query.get('lang'));
 
-  const [productId, setProductId] = useState(() => (queryProductValid ? queryProduct : enabledProducts[0]?.id ?? ''));
+  const [productId, setProductId] = useState(() => initialProductId);
   const [category, setCategory] = useState<FeedbackCategory>('bug');
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
@@ -59,8 +58,7 @@ export function SubmitPage({ locale, onLocaleChange }: Props) {
   const [copied, setCopied] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
 
-  const productVersion = sanitizeContextField(query.get('ver'), 40);
-  const platform = sanitizeContextField(query.get('os'), 40);
+  const { productVersion, platform } = readQueryContext(query);
   const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY ?? '';
   const fallbackEmail = import.meta.env.VITE_FALLBACK_EMAIL?.trim();
   const useProductSelect = enabledProducts.length > 4;
@@ -71,7 +69,7 @@ export function SubmitPage({ locale, onLocaleChange }: Props) {
   const msg = (key: MessageKey) => t(locale, key);
 
   useEffect(() => {
-    if (queryLang === 'zh' || queryLang === 'en') onLocaleChange(queryLang);
+    if (queryLang) onLocaleChange(queryLang);
   }, [queryLang, onLocaleChange]);
 
   useEffect(() => {
