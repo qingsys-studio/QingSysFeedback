@@ -50,11 +50,11 @@ export function createSpatialEngine(options: CreateSpatialEngineOptions): Spatia
   };
   function publishTelemetry(patch: Partial<TelemetrySnapshot>) {
     Object.assign(telemetrySnapshot, patch);
-    telemetry.fps.textContent = telemetrySnapshot.fps;
-    telemetry.verts.textContent = telemetrySnapshot.verts;
-    telemetry.yaw.textContent = telemetrySnapshot.yaw;
-    telemetry.pitch.textContent = telemetrySnapshot.pitch;
-    telemetry.scene.textContent = telemetrySnapshot.scene;
+    if (telemetry.fps) telemetry.fps.textContent = telemetrySnapshot.fps;
+    if (telemetry.verts) telemetry.verts.textContent = telemetrySnapshot.verts;
+    if (telemetry.yaw) telemetry.yaw.textContent = telemetrySnapshot.yaw;
+    if (telemetry.pitch) telemetry.pitch.textContent = telemetrySnapshot.pitch;
+    if (telemetry.scene) telemetry.scene.textContent = telemetrySnapshot.scene;
     onTelemetry?.({ ...telemetrySnapshot });
   }
   const engineState = {
@@ -65,9 +65,13 @@ export function createSpatialEngine(options: CreateSpatialEngineOptions): Spatia
   };
   let paused = document.hidden;
   let rafId = 0;
+  let disposed = false;
+  let contextLost = false;
+  let lastFrameAt = performance.now();
+  let watchdogId = 0;
 
       const canvas = options.canvas;
-      const ctx = canvas.getContext('2d');
+      let ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('2d context unavailable');
       const labelEls = options.labelEls;
       const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -76,13 +80,20 @@ export function createSpatialEngine(options: CreateSpatialEngineOptions): Spatia
       let height = window.innerHeight;
       let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
+      function ensureContext() {
+        if (ctx) return ctx;
+        ctx = canvas.getContext('2d');
+        return ctx;
+      }
+
       function resizeCanvas() {
         width = window.innerWidth;
         height = window.innerHeight;
         dpr = Math.min(window.devicePixelRatio || 1, 2);
         canvas.width = Math.floor(width * dpr);
         canvas.height = Math.floor(height * dpr);
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const activeCtx = ensureContext();
+        if (activeCtx) activeCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
       window.addEventListener('resize', resizeCanvas);
       resizeCanvas();
@@ -355,6 +366,7 @@ export function createSpatialEngine(options: CreateSpatialEngineOptions): Spatia
       let elapsed = 0;
 
       function updateLabelEl(el, proj, text, visible) {
+        if (!el) return;
         if (!visible || !proj || engineState.view === 'admin') {
           el.style.opacity = '0';
           return;
@@ -365,6 +377,13 @@ export function createSpatialEngine(options: CreateSpatialEngineOptions): Spatia
       }
 
       function drawFrame(now) {
+        if (disposed) return;
+        rafId = 0;
+        lastFrameAt = now;
+        if (contextLost || !ensureContext()) {
+          return;
+        }
+        try {
         const dt = Math.min(0.05, (now - lastTime) / 1000);
         lastTime = now;
         elapsed += dt;
@@ -734,31 +753,97 @@ export function createSpatialEngine(options: CreateSpatialEngineOptions): Spatia
           pitch: `${Math.round((activePitch * 180) / Math.PI)}°`,
         });
 
-        if (!paused) {
-          rafId = requestAnimationFrame(drawFrame);
+        } catch (err) {
+          console.error('spatial_draw_failed', err);
+        } finally {
+          scheduleFrame();
         }
       }
 
-  function onVisibility() {
-    paused = document.hidden;
-    if (!paused) {
-      lastTime = performance.now();
-      cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(drawFrame);
-    } else {
-      cancelAnimationFrame(rafId);
-      rafId = 0;
-    }
-  }
-  document.addEventListener('visibilitychange', onVisibility);
-  syncSpectralTarget(engineState.product);
-  rafId = requestAnimationFrame(drawFrame);
+      function scheduleFrame() {
+        if (disposed || paused || rafId) return;
+        rafId = requestAnimationFrame(drawFrame);
+      }
+
+      function stopLoop() {
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+
+      function resumeLoop() {
+        if (disposed) return;
+        paused = document.hidden;
+        if (paused) {
+          stopLoop();
+          return;
+        }
+        contextLost = false;
+        ensureContext();
+        lastTime = performance.now();
+        lastFrameAt = lastTime;
+        scheduleFrame();
+      }
+
+      function onVisibility() {
+        if (document.hidden) {
+          paused = true;
+          stopLoop();
+          return;
+        }
+        resumeLoop();
+      }
+
+      function onPageShow() {
+        resumeLoop();
+      }
+
+      function onContextLost(event: Event) {
+        event.preventDefault();
+        contextLost = true;
+        ctx = null;
+        stopLoop();
+      }
+
+      function onContextRestored() {
+        contextLost = false;
+        ctx = canvas.getContext('2d');
+        resizeCanvas();
+        resumeLoop();
+      }
+
+      function onWatchdog() {
+        if (disposed || document.hidden) return;
+        if (performance.now() - lastFrameAt > 480) resumeLoop();
+      }
+
+      canvas.addEventListener('webglcontextlost', onContextLost);
+      canvas.addEventListener('webglcontextrestored', onContextRestored);
+      canvas.addEventListener('contextlost', onContextLost);
+      canvas.addEventListener('contextrestored', onContextRestored);
+      document.addEventListener('visibilitychange', onVisibility);
+      window.addEventListener('pageshow', onPageShow);
+      window.addEventListener('focus', onPageShow);
+      watchdogId = window.setInterval(onWatchdog, 400);
+      syncSpectralTarget(engineState.product);
+      if (paused) {
+        lastFrameAt = performance.now();
+      } else {
+        scheduleFrame();
+      }
 
   return {
     destroy() {
+      disposed = true;
       paused = true;
-      cancelAnimationFrame(rafId);
+      stopLoop();
+      window.clearInterval(watchdogId);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
+      canvas.removeEventListener('contextlost', onContextLost);
+      canvas.removeEventListener('contextrestored', onContextRestored);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('focus', onPageShow);
       window.removeEventListener('resize', resizeCanvas);
     },
     setProduct(productId: string) {

@@ -69,8 +69,8 @@ export function SubmitPage({ locale, onLocaleChange }: Props) {
   const msg = (key: MessageKey) => t(locale, key);
 
   useEffect(() => {
-    if (queryLang) onLocaleChange(queryLang);
-  }, [queryLang, onLocaleChange]);
+    if (queryLang && queryLang !== locale) onLocaleChange(queryLang);
+  }, [queryLang, locale, onLocaleChange]);
 
   useEffect(() => {
     if (!productId) return;

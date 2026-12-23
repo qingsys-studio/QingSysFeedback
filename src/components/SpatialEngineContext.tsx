@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -15,8 +16,11 @@ import {
   type SpatialEngine,
   type SpatialRenderMode,
   type SpatialScene,
+  type SpatialView,
   type TelemetrySnapshot,
 } from '../spatial/createSpatialEngine';
+import { getSpatialEngineScene } from '../shared/spatialConfig';
+import { resolveQueryProduct } from '../shared/submitQuery';
 
 export type { SpatialRenderMode, SpatialScene };
 
@@ -35,17 +39,28 @@ export interface SpatialEngineContextValue extends SpatialEngineControls {
   telemetry: TelemetrySnapshot;
 }
 
-const DEFAULT_TELEMETRY: TelemetrySnapshot = {
-  fps: '60',
-  verts: '0',
-  yaw: '0°',
-  pitch: '0°',
-  scene: 'CORE',
-};
+function readInitialProductId(): string {
+  if (typeof window === 'undefined') return 'qingsys';
+  return resolveQueryProduct(new URLSearchParams(window.location.search).get('product')).productId || 'qingsys';
+}
+
+function readInitialScene(): SpatialScene {
+  return getSpatialEngineScene(readInitialProductId());
+}
+
+function telemetryForScene(scene: SpatialScene): TelemetrySnapshot {
+  return {
+    fps: '60',
+    verts: '0',
+    yaw: '0°',
+    pitch: scene === 'terrain' ? '45°' : '0°',
+    scene: scene === 'terrain' ? 'TERRAIN' : 'CORE',
+  };
+}
 
 const ControlsContext = createContext<SpatialEngineControls | null>(null);
 
-let telemetrySnapshot = DEFAULT_TELEMETRY;
+let telemetrySnapshot = telemetryForScene('terrain');
 const telemetryListeners = new Set<() => void>();
 
 function publishTelemetry(patch: TelemetrySnapshot) {
@@ -90,11 +105,17 @@ export function SpatialEngineProvider({ children }: { children: ReactNode }) {
   });
 
   const engineRef = useRef<SpatialEngine | null>(null);
-  const [scene, setSceneState] = useState<SpatialScene>('terrain');
+  const [scene, setSceneState] = useState<SpatialScene>(() => readInitialScene());
   const [renderMode, setRenderModeState] = useState<SpatialRenderMode>('hybrid');
-  const [ready, setReady] = useState(false);
+  const sceneRef = useRef(scene);
+  const renderModeRef = useRef(renderMode);
+  const productRef = useRef(readInitialProductId());
+  sceneRef.current = scene;
+  renderModeRef.current = renderMode;
 
-  const view = location.pathname.startsWith('/admin') ? 'admin' : 'submit';
+  const view: SpatialView = location.pathname.startsWith('/admin') ? 'admin' : 'submit';
+  const viewRef = useRef<SpatialView>(view);
+  viewRef.current = view;
 
   useEffect(() => {
     document.body.dataset.view = view;
@@ -109,48 +130,66 @@ export function SpatialEngineProvider({ children }: { children: ReactNode }) {
     engineRef.current?.setRenderMode(renderMode);
   }, [renderMode]);
 
-  useEffect(() => {
-    if (!ready || !canvasRef.current) return;
-    const tels = telemetryRef.current;
-    if (!tels.fps || !tels.verts || !tels.yaw || !tels.pitch || !tels.scene) return;
-    const labels = labelRefs.current.filter(Boolean) as HTMLElement[];
-    if (labels.length < 3) return;
+  useLayoutEffect(() => {
+    publishTelemetry(telemetryForScene(sceneRef.current));
 
-    const engine = createSpatialEngine({
-      canvas: canvasRef.current,
-      labelEls: labels,
-      telemetry: {
-        fps: tels.fps,
-        verts: tels.verts,
-        yaw: tels.yaw,
-        pitch: tels.pitch,
-        scene: tels.scene,
-      },
-      onTelemetry: publishTelemetry,
-    });
-    engine.setScene(scene);
-    engine.setRenderMode(renderMode);
-    engine.setView(view);
-    engineRef.current = engine;
+    let cancelled = false;
+    let retryRaf = 0;
+
+    const boot = () => {
+      if (cancelled || engineRef.current) return;
+      const canvas = canvasRef.current;
+      const labels = labelRefs.current.filter(Boolean) as HTMLElement[];
+      const tels = telemetryRef.current;
+      if (!canvas || labels.length < 3 || !tels.fps || !tels.verts || !tels.yaw || !tels.pitch || !tels.scene) {
+        retryRaf = requestAnimationFrame(boot);
+        return;
+      }
+
+      const engine = createSpatialEngine({
+        canvas,
+        labelEls: labels,
+        telemetry: {
+          fps: tels.fps,
+          verts: tels.verts,
+          yaw: tels.yaw,
+          pitch: tels.pitch,
+          scene: tels.scene,
+        },
+        onTelemetry: publishTelemetry,
+      });
+      engine.setScene(sceneRef.current);
+      engine.setRenderMode(renderModeRef.current);
+      engine.setView(viewRef.current);
+      engine.setProduct(productRef.current);
+      engineRef.current = engine;
+      document.body.dataset.product = productRef.current;
+    };
+
+    boot();
 
     return () => {
-      engine.destroy();
+      cancelled = true;
+      cancelAnimationFrame(retryRaf);
+      engineRef.current?.destroy();
       engineRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- engine boots once DOM refs exist
-  }, [ready]);
+  }, []);
 
   const setScene = useCallback((next: SpatialScene) => {
+    sceneRef.current = next;
     setSceneState(next);
     engineRef.current?.setScene(next);
   }, []);
 
   const setRenderMode = useCallback((next: SpatialRenderMode) => {
+    renderModeRef.current = next;
     setRenderModeState(next);
     engineRef.current?.setRenderMode(next);
   }, []);
 
   const setProduct = useCallback((productId: string) => {
+    productRef.current = productId;
     document.body.dataset.product = productId;
     engineRef.current?.setProduct(productId);
   }, []);
@@ -175,45 +214,33 @@ export function SpatialEngineProvider({ children }: { children: ReactNode }) {
   return (
     <ControlsContext.Provider value={controlsValue}>
       <div className="cosmos-backdrop" aria-hidden="true" />
-        <div className="cosmos-grid" aria-hidden="true" />
-        <canvas
-          ref={canvasRef}
-          id="spatialCanvas"
-          aria-label="Interactive 3D Spatial Intelligence Stage"
-        />
-        <div id="spatialLabels" aria-hidden="true">
-          {[0, 1, 2].map((i) => (
-            <div
-              key={i}
-              className="scene-callout"
-              id={`label-${i}`}
-              ref={(el) => {
-                labelRefs.current[i] = el;
-                if (labelRefs.current.every(Boolean) && canvasRef.current) setReady(true);
-              }}
-            >
-              {i === 0 ? 'SPATIAL CORE' : i === 1 ? 'MEMORY GRAPH' : 'TELEMETRY'}
-            </div>
-          ))}
-        </div>
-        <div className="engine-telemetry-sink" aria-hidden="true">
-          <span
+      <div className="cosmos-grid" aria-hidden="true" />
+      <canvas
+        ref={canvasRef}
+        id="spatialCanvas"
+        aria-label="Interactive 3D Spatial Intelligence Stage"
+      />
+      <div id="spatialLabels" aria-hidden="true">
+        {[0, 1, 2].map((i) => (
+          <div
+            key={i}
+            className="scene-callout"
+            id={`label-${i}`}
             ref={(el) => {
-              telemetryRef.current.fps = el;
-              if (
-                canvasRef.current &&
-                labelRefs.current.every(Boolean) &&
-                Object.values(telemetryRef.current).every(Boolean)
-              ) {
-                setReady(true);
-              }
+              labelRefs.current[i] = el;
             }}
-          />
-          <span ref={(el) => { telemetryRef.current.verts = el; }} />
-          <span ref={(el) => { telemetryRef.current.yaw = el; }} />
-          <span ref={(el) => { telemetryRef.current.pitch = el; }} />
-          <span ref={(el) => { telemetryRef.current.scene = el; }} />
-        </div>
+          >
+            {i === 0 ? 'SPATIAL CORE' : i === 1 ? 'MEMORY GRAPH' : 'TELEMETRY'}
+          </div>
+        ))}
+      </div>
+      <div className="engine-telemetry-sink" aria-hidden="true">
+        <span ref={(el) => { telemetryRef.current.fps = el; }} />
+        <span ref={(el) => { telemetryRef.current.verts = el; }} />
+        <span ref={(el) => { telemetryRef.current.yaw = el; }} />
+        <span ref={(el) => { telemetryRef.current.pitch = el; }} />
+        <span ref={(el) => { telemetryRef.current.scene = el; }} />
+      </div>
       {children}
     </ControlsContext.Provider>
   );
